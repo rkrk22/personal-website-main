@@ -1,0 +1,8 @@
+import { createRoot } from "react-dom/client";
+import { App } from "./App";
+import "./newsletter.css";
+import { initAnalytics } from "./analytics";
+
+initAnalytics();
+
+createRoot(document.getElementById("root")!).render(<App />);

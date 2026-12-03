@@ -1239,7 +1239,7 @@ function HomePage() {
                     полезности для художников, давать поддержку и иногда предлагать скидки 💛
                   </p>
                   <a
-                    href="/signup/"
+                    href="/mail/"
                     className="mt-5 inline-flex items-center justify-center rounded-md px-5 py-2.5 text-sm font-medium transition-opacity hover:opacity-90"
                     style={{
                       backgroundColor:

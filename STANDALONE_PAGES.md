@@ -4,7 +4,7 @@
 
 Примеры:
 
-- `signup/index.html` -> `/signup/`
+- `mail/index.html` -> `/mail/` (`/signup/` and `/newsletter/` redirect there)
 - `newsletter/index.html` -> `/newsletter/`
 
 Чтобы быстро создать новую отдельную страницу:

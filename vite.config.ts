@@ -1,5 +1,6 @@
 import path from "node:path";
 import fs from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -11,6 +12,8 @@ const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const contentDir = path.resolve(rootDir, "src/content");
 const productsFilePath = path.resolve(rootDir, "src/data/products.ts");
 const homeSettingsFilePath = path.resolve(rootDir, "src/data/home-settings.ts");
+const envelopeFilePath = path.resolve(rootDir, "src/newsletter/default-envelope.json");
+const envelopeAssetsDir = path.resolve(rootDir, "public/envelope-assets");
 
 type ProductRecord = {
   id: string;
@@ -114,9 +117,16 @@ function formatNoteDate(date: Date) {
   }).format(date);
 }
 
+/** Set when the envelope editor writes the file itself, so the open editor isn't reloaded. */
+let lastEnvelopeSave = 0;
+
 function markdownSavePlugin(): PluginOption {
   return {
     name: "markdown-save-plugin",
+    handleHotUpdate(ctx) {
+      // the editor already has these changes; the page picks them up on the next load
+      if (ctx.file === envelopeFilePath && Date.now() - lastEnvelopeSave < 3000) return [];
+    },
     configureServer(server) {
       server.middlewares.use("/__save-markdown", async (req, res) => {
         if (req.method !== "POST") {
@@ -278,6 +288,129 @@ readTime: ${readTime}
         }
       });
 
+      // Envelope editor: length and title of a YouTube / Vimeo video (no API keys needed).
+      server.middlewares.use("/__video-meta", async (req, res) => {
+        res.setHeader("Content-Type", "application/json");
+        try {
+          const link = new URL(req.url ?? "", "http://x").searchParams.get("url") ?? "";
+          const yt =
+            /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([\w-]{11})/i.exec(
+              link,
+            )?.[1];
+          const vimeo = /vimeo\.com\/(?:video\/)?(\d+)/i.exec(link)?.[1];
+          let duration: number | undefined;
+          let title: string | undefined;
+          if (yt) {
+            const page = await fetch(`https://www.youtube.com/watch?v=${yt}&hl=ru`, {
+              headers: {
+                "Accept-Language": "ru,en;q=0.8",
+                Cookie: "CONSENT=YES+1; SOCS=CAI",
+                "User-Agent":
+                  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
+              },
+            }).then((r) => r.text());
+            const secs = /"lengthSeconds":"(\d+)"/.exec(page)?.[1];
+            const iso = /itemprop="duration" content="PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?"/.exec(
+              page,
+            );
+            if (secs) duration = Number(secs);
+            else if (iso) duration = (+(iso[1] ?? 0) * 60 + +(iso[2] ?? 0)) * 60 + +(iso[3] ?? 0);
+            const o = await fetch(
+              `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(`https://www.youtube.com/watch?v=${yt}`)}`,
+            )
+              .then((r) => (r.ok ? (r.json() as Promise<{ title?: string }>) : null))
+              .catch(() => null);
+            title = o?.title;
+          } else if (vimeo) {
+            const o = await fetch(
+              `https://vimeo.com/api/oembed.json?url=${encodeURIComponent(`https://vimeo.com/${vimeo}`)}`,
+            ).then((r) =>
+              r.ok ? (r.json() as Promise<{ title?: string; duration?: number }>) : null,
+            );
+            duration = o?.duration;
+            title = o?.title;
+          }
+          res.end(JSON.stringify({ ok: true, duration, title }));
+        } catch (error) {
+          res.end(JSON.stringify({ ok: false, error: String(error) }));
+        }
+      });
+
+      // Envelope editor: writes the envelope JSON and its uploaded images into the project.
+      server.middlewares.use("/__save-envelope", async (req, res) => {
+        if (req.method !== "POST") {
+          res.statusCode = 405;
+          res.end("Method Not Allowed");
+          return;
+        }
+
+        try {
+          const body = await readRequestBody<{
+            scene?: {
+              version?: number;
+              items?: { image?: string; pics?: { image?: string }[] }[];
+              envelope?: { sealImage?: string };
+            };
+            assets?: Record<string, string>;
+          }>(req);
+          const scene = body.scene;
+
+          if (!scene || scene.version !== 2 || !Array.isArray(scene.items)) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ ok: false, error: "Invalid envelope" }));
+            return;
+          }
+
+          const extensions: Record<string, string> = {
+            png: "png",
+            jpeg: "jpg",
+            webp: "webp",
+            gif: "gif",
+          };
+          const written = new Map<string, string>();
+          await fs.mkdir(envelopeAssetsDir, { recursive: true });
+
+          for (const [id, dataUrl] of Object.entries(body.assets ?? {})) {
+            const match = /^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=]+)$/.exec(
+              dataUrl,
+            );
+            if (!/^[a-z0-9-]{1,64}$/.test(id) || !match) continue;
+            const fileName = `${id}.${extensions[match[1]]}`;
+            await fs.writeFile(
+              path.join(envelopeAssetsDir, fileName),
+              Buffer.from(match[2], "base64"),
+            );
+            written.set(`asset:${id}`, `/envelope-assets/${fileName}`);
+          }
+
+          const seal = { image: scene.envelope?.sealImage };
+          const pics = scene.items.flatMap((i) => i.pics ?? []);
+          for (const item of [...scene.items, ...pics, seal]) {
+            if (item.image && written.has(item.image)) item.image = written.get(item.image);
+            else if (item.image?.startsWith("asset:")) delete item.image;
+          }
+          // a placed picture without a file is dropped
+          for (const item of scene.items)
+            if (item.pics) item.pics = item.pics.filter((p) => p.image);
+          if (scene.envelope) scene.envelope.sealImage = seal.image;
+
+          lastEnvelopeSave = Date.now();
+          await fs.writeFile(envelopeFilePath, `${JSON.stringify(scene, null, 2)}\n`, "utf8");
+
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({ ok: true, scene }));
+        } catch (error) {
+          res.statusCode = 500;
+          res.setHeader("Content-Type", "application/json");
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: error instanceof Error ? error.message : "Unknown save error",
+            }),
+          );
+        }
+      });
+
       server.middlewares.use("/__save-home-settings", async (req, res) => {
         if (req.method !== "POST") {
           res.statusCode = 405;
@@ -376,8 +509,41 @@ readTime: ${readTime}
   };
 }
 
+/** Umami Cloud visit stats: added to every page of the production build (never in dev). */
+const UMAMI_WEBSITE_ID = "bf370eb5-7801-42a8-a45e-2fb44a549bf4";
+function umamiPlugin(): PluginOption {
+  return {
+    name: "umami-analytics",
+    apply: "build",
+    transformIndexHtml: () => [
+      {
+        tag: "script",
+        attrs: {
+          defer: true,
+          src: "https://cloud.umami.is/script.js",
+          "data-website-id": UMAMI_WEBSITE_ID,
+        },
+        injectTo: "head",
+      },
+    ],
+  };
+}
+
+// the current issue's name, for the nav's "new letter" badge
+function newsletterIssue() {
+  try {
+    const env = JSON.parse(
+      readFileSync(path.resolve(rootDir, "src/newsletter/default-envelope.json"), "utf8"),
+    );
+    return String(env.issue || env.title || "");
+  } catch {
+    return "";
+  }
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), tsconfigPaths(), markdownSavePlugin()],
+  define: { __NEWSLETTER_ISSUE__: JSON.stringify(newsletterIssue()) },
+  plugins: [react(), tailwindcss(), tsconfigPaths(), markdownSavePlugin(), umamiPlugin()],
   build: {
     rollupOptions: {
       input: {
@@ -388,6 +554,7 @@ export default defineConfig({
         artistPathInGamedev: path.resolve(rootDir, "courses/artist-path-in-gamedev/index.html"),
         privacyPolicy: path.resolve(rootDir, "privacy-policy/index.html"),
         shop: path.resolve(rootDir, "shop/index.html"),
+        mail: path.resolve(rootDir, "mail/index.html"),
         signup: path.resolve(rootDir, "signup/index.html"),
         newsletterThanks: path.resolve(rootDir, "newsletter-thanks/index.html"),
         termsOfService: path.resolve(rootDir, "terms-of-service/index.html"),
