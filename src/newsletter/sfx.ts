@@ -31,7 +31,7 @@ function audio() {
     if (!AC) return null;
     ctx = new AC();
   }
-  if (ctx.state === "suspended") void ctx.resume();
+  if (ctx.state !== "running") ctx.resume().catch(() => {});
   return ctx;
 }
 
@@ -74,35 +74,86 @@ function noise(
 
 // Recorded sounds in public/sounds/: fetched once on first use, then played
 // from memory. Until one is loaded (or if it fails) the synth version plays.
-const samples = new Map<string, AudioBuffer | "loading" | "failed">();
+const samples = new Map<string, AudioBuffer | Promise<AudioBuffer | null> | "failed">();
+const lastPlayed = new Map<string, number>();
+
+function playBuffer(a: AudioContext, buf: AudioBuffer, gain: number) {
+  const src = a.createBufferSource();
+  src.buffer = buf;
+  const g = a.createGain();
+  g.gain.value = gain;
+  src.connect(g).connect(a.destination);
+  src.start();
+}
+
 function sample(url: string, fallback: () => void, gain = 1) {
   return () => {
     const a = audio();
     if (!a) return;
-    const buf = samples.get(url);
-    if (buf instanceof AudioBuffer) {
-      const src = a.createBufferSource();
-      src.buffer = buf;
-      const g = a.createGain();
-      g.gain.value = gain;
-      src.connect(g).connect(a.destination);
-      src.start();
-      return;
-    }
-    fallback();
-    if (!buf) preload(url);
+    // two triggers of one sound at once (say, a sheet landing while it is let
+    // go) would stack into one louder sound: play it once
+    const now = performance.now();
+    if (now - (lastPlayed.get(url) ?? -1e9) < 150) return;
+    lastPlayed.set(url, now);
+    const buf = samples.get(url) ?? preload(url);
+    if (buf instanceof AudioBuffer) return playBuffer(a, buf, gain);
+    if (buf === "failed" || !buf) return fallback();
+    // still loading: play it as soon as it arrives, unless that is too late
+    void buf.then((b) => {
+      if (b && performance.now() - now < 350) playBuffer(a, b, gain);
+    });
   };
 }
+
+function decode(a: AudioContext, data: ArrayBuffer) {
+  // the callback form also works in older Safari
+  return new Promise<AudioBuffer>((res, rej) => a.decodeAudioData(data, res, rej));
+}
+
 function preload(url: string) {
   const a = audio();
-  if (!a || samples.has(url)) return;
-  samples.set(url, "loading");
-  fetch(url)
+  if (!a) return undefined;
+  const have = samples.get(url);
+  if (have) return have;
+  const p = fetch(url)
     .then((r) => r.arrayBuffer())
-    .then((b) => a.decodeAudioData(b))
-    .then((buf) => samples.set(url, buf))
-    .catch(() => samples.set(url, "failed"));
+    .then((b) => decode(a, b))
+    .then((buf) => {
+      samples.set(url, buf);
+      return buf;
+    })
+    .catch(() => {
+      samples.set(url, "failed");
+      return null;
+    });
+  samples.set(url, p);
+  return p;
 }
+
+// Phones only let a page make sound after a tap has finished, and pause the
+// sound again when the page goes to the background: wake it up every time.
+let unlocked = false;
+function unlock() {
+  const a = audio();
+  if (!a) return;
+  if (a.state !== "running") a.resume().catch(() => {});
+  if (unlocked) return;
+  unlocked = true;
+  const b = a.createBuffer(1, 1, a.sampleRate);
+  const src = a.createBufferSource();
+  src.buffer = b;
+  src.connect(a.destination);
+  src.start();
+}
+if (typeof window !== "undefined") {
+  ["pointerdown", "touchend", "click", "keydown"].forEach((t) =>
+    window.addEventListener(t, unlock, { capture: true, passive: true }),
+  );
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && ctx && ctx.state !== "running") ctx.resume().catch(() => {});
+  });
+}
+
 const SAMPLE_URLS = [
   "/sounds/grab.mp3",
   "/sounds/drop.mp3",

@@ -1315,7 +1315,7 @@ body {
 .inspect-tilt {
   position: relative;
   transform: perspective(1400px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
-  transition: transform 0.45s ease-out;
+  /* eased in script (Inspector render) */
   filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.3)) drop-shadow(0 30px 40px rgba(0, 0, 0, 0.4));
 }
 .inspect-glare {
@@ -2228,12 +2228,10 @@ body {
   );
 }
 /* the drawing follows the cursor closely and turns further */
+/* the tilt is eased frame by frame in script, so no CSS transition here */
 .inspect-tilt.k-drawing {
   transform: perspective(1000px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
-  transition: transform 0.18s ease-out;
-}
-.inspect .drawing-sheen {
-  transition: background-position 0.12s ease-out;
+  transition: none;
 }
 
 /* the promise asked before the video opens */

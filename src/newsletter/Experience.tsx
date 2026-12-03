@@ -305,7 +305,15 @@ function Inspector({
         fill: "forwards",
       },
     );
-    anim.onfinish = onClosed;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      onClosed();
+    };
+    anim.onfinish = finish;
+    anim.oncancel = finish;
+    setTimeout(finish, reduced ? 50 : 1000);
   }
 
   function key(e: ReactKeyboardEvent) {
@@ -322,27 +330,69 @@ function Inspector({
     }
   }
 
-  function move(e: ReactPointerEvent) {
-    if (
-      reduced ||
-      scroll ||
-      (e.buttons && item.kind !== "drawing") ||
-      item.interaction === "scratch" ||
-      !tilt.current
-    )
-      return;
-    const b = tilt.current.getBoundingClientRect();
-    // a drawing reacts sooner and tilts much further, so the graphite really catches the light
+  // The tilt eases toward where the pointer says, frame by frame, so uneven
+  // touch events never make it jump.
+  const aim = useRef({ x: 0, y: 0 });
+  const cur = useRef({ x: 0, y: 0 });
+  const raf = useRef(0);
+  const touchFrom = useRef<{ x: number; y: number; ax: number; ay: number } | null>(null);
+  useEffect(() => () => cancelAnimationFrame(raf.current), []);
+
+  function render() {
+    const el = tilt.current;
+    if (!el) return;
     const drawing = item.kind === "drawing";
-    const reach = drawing ? 20 : 120;
-    const nx = clamp((e.clientX - (b.left + b.width / 2)) / (b.width / 2 + reach), -1, 1);
-    const ny = clamp((e.clientY - (b.top + b.height / 2)) / (b.height / 2 + reach), -1, 1);
+    const c = cur.current;
+    const t = aim.current;
+    c.x += (t.x - c.x) * (drawing ? 0.2 : 0.12);
+    c.y += (t.y - c.y) * (drawing ? 0.2 : 0.12);
     const k = drawing ? 4 : 1;
     const g = drawing ? 50 : 40;
-    tilt.current.style.setProperty("--rx", `${-ny * 6 * k}deg`);
-    tilt.current.style.setProperty("--ry", `${nx * 7 * k}deg`);
-    tilt.current.style.setProperty("--gx", `${50 + nx * g}%`);
-    tilt.current.style.setProperty("--gy", `${50 + ny * g}%`);
+    el.style.setProperty("--rx", `${-c.y * 6 * k}deg`);
+    el.style.setProperty("--ry", `${c.x * 7 * k}deg`);
+    el.style.setProperty("--gx", `${50 + c.x * g}%`);
+    el.style.setProperty("--gy", `${50 + c.y * g}%`);
+    raf.current =
+      Math.abs(t.x - c.x) + Math.abs(t.y - c.y) > 0.002 ? requestAnimationFrame(render) : 0;
+  }
+
+  function canTilt(e: ReactPointerEvent) {
+    return !(
+      reduced ||
+      scroll ||
+      (e.buttons && item.kind !== "drawing" && e.pointerType !== "touch") ||
+      item.interaction === "scratch" ||
+      !tilt.current
+    );
+  }
+
+  function down(e: ReactPointerEvent) {
+    // with a finger, tilt by dragging: from wherever the tilt is now
+    if (e.pointerType === "touch" && canTilt(e))
+      touchFrom.current = { x: e.clientX, y: e.clientY, ax: aim.current.x, ay: aim.current.y };
+  }
+
+  function move(e: ReactPointerEvent) {
+    if (!canTilt(e)) return;
+    const b = tilt.current!.getBoundingClientRect();
+    const drawing = item.kind === "drawing";
+    if (e.pointerType === "touch") {
+      const f = touchFrom.current;
+      if (!f) return;
+      const span = drawing ? 220 : 320;
+      aim.current = {
+        x: clamp(f.ax + (e.clientX - f.x) / span, -1, 1),
+        y: clamp(f.ay + (e.clientY - f.y) / span, -1, 1),
+      };
+    } else {
+      // a drawing reacts sooner and tilts much further, so the graphite really catches the light
+      const reach = drawing ? 20 : 120;
+      aim.current = {
+        x: clamp((e.clientX - (b.left + b.width / 2)) / (b.width / 2 + reach), -1, 1),
+        y: clamp((e.clientY - (b.top + b.height / 2)) / (b.height / 2 + reach), -1, 1),
+      };
+    }
+    if (!raf.current) raf.current = requestAnimationFrame(render);
   }
 
   return (
@@ -353,7 +403,11 @@ function Inspector({
       aria-label={item.title || "Предмет из конверта"}
       onKeyDown={key}
       onPointerMove={move}
+      onPointerDownCapture={down}
+      onPointerUp={() => (touchFrom.current = null)}
+      onPointerCancel={() => (touchFrom.current = null)}
       onPointerDown={(e) => e.target === e.currentTarget && close()}
+      style={!scroll && item.interaction !== "scratch" ? { touchAction: "none" } : undefined}
     >
       <div
         className={`inspect-stage ${scroll ? "is-scroll" : ""}`}
@@ -686,7 +740,10 @@ export function Experience({
         fill: "forwards",
       },
     );
-    anim.onfinish = () => {
+    let landed = false;
+    const land = () => {
+      if (landed) return;
+      landed = true;
       const b = el.getBoundingClientRect();
       const c = toStage({
         clientX: b.left + b.width / 2,
@@ -701,6 +758,10 @@ export function Experience({
       say(`${item.title || "Предмет"} теперь на столе.`);
       busy.current = false;
     };
+    anim.onfinish = land;
+    // if the animation is ever cancelled, still land it: never stay "busy"
+    anim.oncancel = land;
+    setTimeout(land, reduced ? 50 : 1200);
   }
 
   function nudgeNext() {
@@ -745,6 +806,18 @@ export function Experience({
   const pendingRef = useRef<Record<string, Placed>>({});
   const flightsPending = (id: string) => pendingRef.current[id];
 
+  // Keep the whole gesture on the table itself. A finger is otherwise bound to
+  // the element it first touched, and when that element leaves the page (a
+  // sheet sliding out of the envelope, the seal coming off) some mobile
+  // browsers stop reporting the finger at all, leaving the drag hanging.
+  function hold(e: ReactPointerEvent) {
+    try {
+      stageRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      /* pointer already gone */
+    }
+  }
+
   function onItemDown(e: ReactPointerEvent<HTMLDivElement>, id: string) {
     if (e.button !== 0 || drag.current) return;
     e.preventDefault();
@@ -752,6 +825,7 @@ export function Experience({
     const node = tableEls.current[id];
     node?.getAnimations().forEach((a) => a.finish());
     startTable(e, id, false);
+    hold(e);
     setOut((o) => (o[id] ? { ...o, [id]: { ...o[id], z: ++topZ.current } } : o));
   }
 
@@ -768,6 +842,7 @@ export function Experience({
       tick: 0,
       base: { x: 0, y: 0 },
     };
+    hold(e);
     const s = sealRef.current;
     if (s && scene.envelope.seal !== "wax" && drag.current.kind === "seal") {
       // pick up from wherever the hover lift left the edge, so nothing jumps
@@ -796,6 +871,7 @@ export function Experience({
       id,
       t0: performance.now(),
     };
+    hold(e);
   }
 
   function onEnvDown(e: ReactPointerEvent<HTMLDivElement>) {
@@ -987,13 +1063,37 @@ export function Experience({
       }
     };
 
-    window.addEventListener("pointermove", move);
+    // A release the page never heard about (let go outside the window, a
+    // context menu, a gesture the OS swallowed) must not leave a drag hanging:
+    // that would block every later click.
+    const release = () => {
+      const d = drag.current;
+      if (d) up({ pointerId: d.pid } as PointerEvent);
+    };
+    const moveGuard = (e: PointerEvent) => {
+      const d = drag.current;
+      if (d && e.pointerId === d.pid && e.pointerType === "mouse" && e.buttons === 0) {
+        release();
+        return;
+      }
+      move(e);
+    };
+    // a fresh press means the previous one is over, whatever we missed
+    const downGuard = (e: PointerEvent) => {
+      if (drag.current && e.isPrimary) release();
+    };
+
+    window.addEventListener("pointermove", moveGuard);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
+    window.addEventListener("pointerdown", downGuard, true);
+    window.addEventListener("blur", release);
     return () => {
-      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointermove", moveGuard);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
+      window.removeEventListener("pointerdown", downGuard, true);
+      window.removeEventListener("blur", release);
     };
   });
 
