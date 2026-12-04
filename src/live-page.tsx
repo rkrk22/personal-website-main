@@ -18,6 +18,8 @@ async function loadLiveSource(): Promise<LiveSource> {
   if (!res.ok) throw new Error(`gist ${res.status}`);
   const gist = (await res.json()) as { files: Record<string, { content?: string }> };
   const content = Object.values(gist.files)[0]?.content ?? "";
+  // Pasted embed code (e.g. from Gumlet): keep it whole, the player address is inside.
+  if (/<iframe\b/i.test(content)) return { url: content, title: "" };
   const lines = content
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -81,14 +83,16 @@ function LivePage() {
           </a>
         )}
 
-        <a
-          href={embed.kind === "link" ? embed.href : source?.url.trim() || YOUTUBE_CHANNEL_URL}
-          target="_blank"
-          rel="noreferrer"
-          className="mt-6 inline-flex items-center gap-2 text-sm font-medium text-foreground hover:underline"
-        >
-          Открыть на {embed.platform} →
-        </a>
+        {source?.url.includes("<iframe") ? null : (
+          <a
+            href={embed.kind === "link" ? embed.href : source?.url.trim() || YOUTUBE_CHANNEL_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-6 inline-flex items-center gap-2 text-sm font-medium text-foreground hover:underline"
+          >
+            Открыть на {embed.platform} →
+          </a>
+        )}
 
         <SiteFooter />
       </main>
