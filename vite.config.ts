@@ -529,6 +529,27 @@ function umamiPlugin(): PluginOption {
   };
 }
 
+// Notes live only inside the main app's router. Opening /notes/ straight from
+// the server (a link from /mail/, a refresh, a shared link) needs a real file
+// there, or the host answers "Not Found": copy the app's page to each notes URL.
+function notesPagesPlugin(): PluginOption {
+  return {
+    name: "notes-pages",
+    apply: "build",
+    async closeBundle() {
+      const dist = path.resolve(rootDir, "dist");
+      const page = await fs.readFile(path.join(dist, "index.html"), "utf8");
+      const slugs = (await fs.readdir(path.resolve(rootDir, "src/content")))
+        .filter((f) => f.endsWith(".md"))
+        .map((f) => f.replace(/\.md$/, ""));
+      for (const dir of ["notes", ...slugs.map((s) => `notes/${s}`)]) {
+        await fs.mkdir(path.join(dist, dir), { recursive: true });
+        await fs.writeFile(path.join(dist, dir, "index.html"), page);
+      }
+    },
+  };
+}
+
 // the current issue's name, for the nav's "new letter" badge
 function newsletterIssue() {
   try {
@@ -543,7 +564,14 @@ function newsletterIssue() {
 
 export default defineConfig({
   define: { __NEWSLETTER_ISSUE__: JSON.stringify(newsletterIssue()) },
-  plugins: [react(), tailwindcss(), tsconfigPaths(), markdownSavePlugin(), umamiPlugin()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    tsconfigPaths(),
+    markdownSavePlugin(),
+    umamiPlugin(),
+    notesPagesPlugin(),
+  ],
   build: {
     rollupOptions: {
       input: {
