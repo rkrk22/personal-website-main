@@ -582,6 +582,7 @@ export default defineConfig({
         artistPathInGamedev: path.resolve(rootDir, "courses/artist-path-in-gamedev/index.html"),
         privacyPolicy: path.resolve(rootDir, "privacy-policy/index.html"),
         shop: path.resolve(rootDir, "shop/index.html"),
+        live: path.resolve(rootDir, "live/index.html"),
         mail: path.resolve(rootDir, "mail/index.html"),
         signup: path.resolve(rootDir, "signup/index.html"),
         newsletterThanks: path.resolve(rootDir, "newsletter-thanks/index.html"),

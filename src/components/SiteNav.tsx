@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { Link, NavLink } from "react-router-dom";
 import { hasUnreadIssue } from "@/lib/mail-badge";
+import { useLiveStatus } from "@/lib/live-status";
 
 export function SiteNav() {
   const [unread] = useState(hasUnreadIssue);
+  const live = useLiveStatus();
   return (
     <header className="w-full">
       <nav className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-4 px-6 py-6 sm:py-8">
@@ -35,6 +37,22 @@ export function SiteNav() {
           >
             Notes
           </NavLink>
+          <a
+            href="/live/"
+            className={`relative transition-colors hover:text-foreground ${
+              typeof window !== "undefined" && window.location.pathname.startsWith("/live")
+                ? "text-foreground"
+                : "text-muted-foreground"
+            }`}
+          >
+            Live
+            {live && (
+              <span aria-label="Сейчас в эфире" className="absolute -top-1 -right-2.5 flex h-2 w-2">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-red-500" />
+              </span>
+            )}
+          </a>
           <a
             href="/mail/"
             className={`relative text-muted-foreground transition-colors hover:text-foreground ${unread ? "mr-2.5" : ""}`}
